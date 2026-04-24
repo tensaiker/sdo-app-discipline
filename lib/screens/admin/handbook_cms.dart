@@ -64,16 +64,27 @@ class _HandbookCMSState extends State<HandbookCMS> {
                 .orderBy('timestamp', descending: true)
                 .snapshots(),
             builder: (context, snapshot) {
-              if (snapshot.hasError)
+              if (snapshot.hasError) {
                 return const Center(child: Text("Connection Error"));
-              if (!snapshot.hasData)
+              }
+              if (!snapshot.hasData) {
                 return const Center(child: CircularProgressIndicator());
+              }
 
+              // ✅ FIXED: Safely cast to Map to prevent crashes if a field is missing
               var docs = snapshot.data!.docs.where((doc) {
-                return doc['title'].toString().toLowerCase().contains(
-                  _searchQuery,
-                );
+                var data = doc.data() as Map<String, dynamic>?;
+                String title = data != null && data.containsKey('title')
+                    ? data['title'].toString().toLowerCase()
+                    : "";
+                return title.contains(_searchQuery);
               }).toList();
+
+              if (docs.isEmpty) {
+                return const Center(
+                    child: Text("No policies found.",
+                        style: TextStyle(color: Colors.grey)));
+              }
 
               return ListView.builder(
                 padding: const EdgeInsets.symmetric(
@@ -123,17 +134,21 @@ class _HandbookCMSState extends State<HandbookCMS> {
           child: Icon(_getIcon(data['iconName']), color: _darkBrown),
         ),
         title: Text(
-          data['title'],
+          data['title'] ?? 'No Title',
           style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 15),
         ),
         subtitle: Text(
-          data['subtitle'],
+          data['subtitle'] ?? '',
           style: const TextStyle(fontSize: 12, color: Colors.grey),
         ),
         trailing: PopupMenuButton<String>(
-          onSelected: (val) {
-            if (val == 'edit') _showFormDialog(doc: doc);
-            if (val == 'delete') doc.reference.delete();
+          onSelected: (val) async {
+            if (val == 'edit') {
+              _showFormDialog(doc: doc);
+            }
+            if (val == 'delete') {
+              await doc.reference.delete();
+            }
           },
           itemBuilder: (context) => [
             const PopupMenuItem(value: 'edit', child: Text("Edit")),
@@ -162,16 +177,19 @@ class _HandbookCMSState extends State<HandbookCMS> {
   }
 
   void _showFormDialog({DocumentSnapshot? doc}) {
-    final tC = TextEditingController(text: doc != null ? doc['title'] : "");
-    final sC = TextEditingController(text: doc != null ? doc['subtitle'] : "");
-    final cC = TextEditingController(text: doc != null ? doc['content'] : "");
-    String selectedIcon = doc != null
-        ? (doc.data() as Map<String, dynamic>)['iconName'] ?? "person"
-        : "person";
+    // Safely extract data if doc exists
+    Map<String, dynamic>? data = doc?.data() as Map<String, dynamic>?;
+
+    final tC = TextEditingController(text: data != null ? data['title'] : "");
+    final sC =
+        TextEditingController(text: data != null ? data['subtitle'] : "");
+    final cC = TextEditingController(text: data != null ? data['content'] : "");
+    String selectedIcon =
+        data != null ? (data['iconName'] ?? "person") : "person";
 
     showDialog(
       context: context,
-      builder: (context) => StatefulBuilder(
+      builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(25),
@@ -191,7 +209,7 @@ class _HandbookCMSState extends State<HandbookCMS> {
                 _dialogField(cC, "Full Content", maxLines: 5),
                 const SizedBox(height: 15),
 
-                // --- ADDED ICON PICKER ---
+                // --- ICON PICKER ---
                 DropdownButtonFormField<String>(
                   value: selectedIcon,
                   items: ["person", "gavel", "clock", "block"]
@@ -223,7 +241,7 @@ class _HandbookCMSState extends State<HandbookCMS> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(context),
+              onPressed: () => Navigator.pop(dialogContext),
               child: const Text("Cancel"),
             ),
             Padding(
@@ -238,12 +256,23 @@ class _HandbookCMSState extends State<HandbookCMS> {
                     'iconName': selectedIcon,
                     'timestamp': FieldValue.serverTimestamp(),
                   };
-                  doc == null
-                      ? await FirebaseFirestore.instance
-                            .collection('handbook')
-                            .add(payload)
-                      : await doc.reference.update(payload);
-                  Navigator.pop(context);
+
+                  try {
+                    if (doc == null) {
+                      await FirebaseFirestore.instance
+                          .collection('handbook')
+                          .add(payload);
+                    } else {
+                      await doc.reference.update(payload);
+                    }
+
+                    // ✅ FIXED: Safely close the dialog using the specific dialogContext
+                    if (dialogContext.mounted) {
+                      Navigator.pop(dialogContext);
+                    }
+                  } catch (e) {
+                    debugPrint("Error saving policy: $e");
+                  }
                 },
                 child: const Text(
                   "Save Policy",

@@ -17,6 +17,11 @@ class ReportIncident extends StatefulWidget {
 
 class _ReportIncidentState extends State<ReportIncident> {
   final _detailsController = TextEditingController();
+
+  // Variables to hold autofilled reporter data
+  String _myStudentID = "Loading...";
+  String _myFullName = "Loading...";
+
   String? _selectedViolation;
   DateTime? _pickedDate;
   File? _imageFile;
@@ -25,8 +30,38 @@ class _ReportIncidentState extends State<ReportIncident> {
   final Color _darkBrown = const Color(0xFF4A3424);
   final Color _bgColor = const Color(0xFFF9F7F2);
 
+  // Cloudinary Config
   final String _cloudName = "dnk4oieux";
   final String _uploadPreset = "pdm_preset";
+
+  @override
+  void initState() {
+    super.initState();
+    _loadReporterData(); // Autofill data as soon as the screen opens
+  }
+
+  // ✅ FETCH CURRENT USER INFO FROM FIREBASE FOR AUTOFILL
+  Future<void> _loadReporterData() async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user != null) {
+        DocumentSnapshot doc = await FirebaseFirestore.instance
+            .collection('users')
+            .doc(user.uid)
+            .get();
+        if (doc.exists) {
+          if (mounted) {
+            setState(() {
+              _myStudentID = doc['studentID'] ?? "N/A";
+              _myFullName = doc['fullName'] ?? "Unknown Student";
+            });
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint("Error loading profile: $e");
+    }
+  }
 
   Future<void> _pickImage() async {
     final pickedFile = await ImagePicker().pickImage(
@@ -83,57 +118,66 @@ class _ReportIncidentState extends State<ReportIncident> {
 
   Future<void> _submitReport() async {
     FocusScope.of(context).unfocus();
+
+    // Validation: Checking fields
     if (_selectedViolation == null ||
         _detailsController.text.trim().isEmpty ||
         _pickedDate == null ||
         _imageFile == null) {
-      _showSnackBar("Please fill out all fields.");
+      _showSnackBar("Please fill out all fields and provide evidence.");
       return;
     }
 
     setState(() => _isSubmitting = true);
     try {
-      final user = FirebaseAuth.instance.currentUser;
-      DocumentSnapshot userDoc = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(user!.uid)
-          .get();
-      if (!userDoc.exists) throw Exception("User profile not found.");
-      Map<String, dynamic> userData = userDoc.data() as Map<String, dynamic>;
-
+      // 1. Upload to Cloudinary
       String? imageUrl = await _uploadToCloudinary(_imageFile!);
       if (imageUrl == null) throw Exception("Image upload failed.");
 
-      String formattedDate = DateFormat('MMMM d, yyyy').format(_pickedDate!);
+      // MySQL standard date format
+      String mysqlDate = DateFormat('yyyy-MM-dd').format(_pickedDate!);
 
-      // 1. SAVE TO FIREBASE
+      // 2. SAVE TO FIREBASE (Student's App History)
       await FirebaseFirestore.instance.collection('violations').add({
-        'reporterUid': user.uid,
-        'reporterName': userData['fullName'] ?? "Unknown Student",
-        'reporterID': userData['studentID'] ?? "N/A",
+        'reporterID': _myStudentID,
+        'reporterName': _myFullName,
+        'involvedStudentID': _myStudentID,
         'type': _selectedViolation,
         'description': _detailsController.text.trim(),
-        'date': formattedDate,
+        'date': mysqlDate,
         'evidenceUrl': imageUrl,
         'status': 'pending',
+        'isRead': false,
         'timestamp': FieldValue.serverTimestamp(),
       });
 
-      // 2. ✅ FIXED: SEND TO THE INCIDENT MYSQL TABLE, NOT THE VIOLATIONS TABLE!
-      await ApiService().sendIncidentToAdmin(
-        reporterId: userData['studentID'] ?? "N/A",
-        reporterName: userData['fullName'] ?? "Unknown Student",
-        type: _selectedViolation!,
-        desc: _detailsController.text.trim(),
+      // 3. SYNC TO MYSQL (Matched to ApiService Method #9)
+      // We pass 5 arguments: studentId, reporterName, violationName, description, imageUrl
+      bool success = await ApiService().sendIncidentToAdmin(
+        studentId: _myStudentID,
+        reporterName: _myFullName,
+        violationName: _selectedViolation!,
+        description: _detailsController.text.trim(),
         imageUrl: imageUrl,
       );
 
       if (!mounted) return;
       setState(() => _isSubmitting = false);
 
-      Navigator.pushNamedAndRemoveUntil(
-          context, '/student_home', (route) => false);
-      _showSnackBar("Reported successfully!", isSuccess: true);
+      if (success) {
+        _showSnackBar("Reported successfully!", isSuccess: true);
+
+        // ✅ THE FINAL BLACK SCREEN FIX:
+        // Navigator.pop(context) is the safest way to exit a screen
+        // without crashing the underlying home page.
+        Future.delayed(const Duration(seconds: 2), () {
+          if (mounted) {
+            Navigator.of(context).pop();
+          }
+        });
+      } else {
+        _showSnackBar("Synced to Firebase, but MySQL failed. Check server.");
+      }
     } catch (e) {
       if (mounted) setState(() => _isSubmitting = false);
       _showSnackBar("Error: $e");
@@ -170,10 +214,39 @@ class _ReportIncidentState extends State<ReportIncident> {
                       fontSize: 32,
                       fontWeight: FontWeight.w900,
                       color: _darkBrown)),
+              const SizedBox(height: 10),
+              Text('Your profile details will be included automatically.',
+                  style: TextStyle(color: Colors.grey.shade600)),
               const SizedBox(height: 30),
+
+              // AUTOFILL DISPLAY (Read-Only Info)
+              Container(
+                padding: const EdgeInsets.all(18),
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.grey.shade300),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text("Reporting as:",
+                        style: TextStyle(fontSize: 12, color: Colors.grey)),
+                    const SizedBox(height: 5),
+                    Text("$_myFullName ($_myStudentID)",
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: _darkBrown,
+                            fontSize: 16)),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+
               DropdownButtonFormField<String>(
                 value: _selectedViolation,
-                decoration: _inputDecoration("Select type"),
+                decoration: _inputDecoration("Type of Violation"),
                 items: [
                   'Bullying',
                   'Vandalism',
@@ -187,6 +260,7 @@ class _ReportIncidentState extends State<ReportIncident> {
                 onChanged: (val) => setState(() => _selectedViolation = val),
               ),
               const SizedBox(height: 20),
+
               GestureDetector(
                 onTap: () => _selectDate(context),
                 child: Container(
@@ -199,7 +273,7 @@ class _ReportIncidentState extends State<ReportIncident> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(_pickedDate == null
-                          ? "Select Date"
+                          ? "Date of Incident"
                           : DateFormat('MMMM d, yyyy').format(_pickedDate!)),
                       Icon(Icons.calendar_today, color: _darkBrown, size: 20),
                     ],
@@ -207,6 +281,7 @@ class _ReportIncidentState extends State<ReportIncident> {
                 ),
               ),
               const SizedBox(height: 20),
+
               GestureDetector(
                 onTap: _pickImage,
                 child: Container(
@@ -225,17 +300,20 @@ class _ReportIncidentState extends State<ReportIncident> {
                           children: [
                               Icon(Icons.camera_alt_outlined,
                                   color: _darkBrown, size: 40),
-                              const Text("Tap to upload photo")
+                              const SizedBox(height: 10),
+                              const Text("Upload Evidence (Photo)",
+                                  style: TextStyle(fontWeight: FontWeight.w600))
                             ]),
                 ),
               ),
               const SizedBox(height: 20),
+
               TextField(
                   controller: _detailsController,
                   maxLines: 4,
-                  decoration:
-                      _inputDecoration("Briefly describe what happened...")),
+                  decoration: _inputDecoration("Describe what happened...")),
               const SizedBox(height: 40),
+
               SizedBox(
                 width: double.infinity,
                 height: 55,
@@ -250,9 +328,11 @@ class _ReportIncidentState extends State<ReportIncident> {
                       : const Text('Submit Report',
                           style: TextStyle(
                               color: Colors.white,
+                              fontSize: 16,
                               fontWeight: FontWeight.bold)),
                 ),
               ),
+              const SizedBox(height: 20),
             ],
           ),
         ),
@@ -265,8 +345,12 @@ class _ReportIncidentState extends State<ReportIncident> {
         hintText: hint,
         filled: true,
         fillColor: Colors.white,
+        contentPadding: const EdgeInsets.all(18),
         enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: Colors.grey.shade300)));
+            borderSide: BorderSide(color: Colors.grey.shade300)),
+        focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: _darkBrown, width: 2)));
   }
 }

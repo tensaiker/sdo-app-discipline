@@ -58,7 +58,9 @@ class AdminNotifications extends StatelessWidget {
   Widget _buildNotificationCard(DocumentSnapshot doc, BuildContext context) {
     var data = doc.data() as Map<String, dynamic>;
     String type = data['type'] ?? "Incident";
-    String student = data['studentName'] ?? "Unknown Student";
+
+    // ✅ FIXED: Changed 'studentName' to 'reporterName' to match your ReportIncident save logic
+    String student = data['reporterName'] ?? "Unknown Student";
     String status = (data['status'] ?? 'pending').toString().toLowerCase();
 
     // --- UNREAD LOGIC ---

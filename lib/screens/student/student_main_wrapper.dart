@@ -16,20 +16,31 @@ class _StudentMainWrapperState extends State<StudentMainWrapper> {
   final Color _darkBrown = const Color(0xFF513C2C);
   final Color _bgColor = const Color(0xFFF9F7F2);
 
+  // We define the screens here to ensure they are properly initialized
+  // REMOVED 'const' from StudentAlerts and ReportIncident to support dynamic data
+  late final List<Widget> _screens;
+
   @override
-  Widget build(BuildContext context) {
-    // REMOVED 'const' from StudentAlerts and ReportIncident to support dynamic data
-    final List<Widget> screens = [
+  void initState() {
+    super.initState();
+    _screens = [
       const StudentHome(),
       const StudentHandbook(),
-      const StudentAlerts(), // Real-time Firestore stream
-      const ReportIncident(), // Dynamic form submission
+      const StudentAlerts(), // Ensure alerts.dart is ready for stream data
+      const ReportIncident(), // Ensure report_incident.dart matches your latest version
     ];
+  }
 
+  @override
+  Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: _bgColor,
-      // IndexedStack keeps the screens "alive" in the background so they don't reload every time
-      body: IndexedStack(index: _currentIndex, children: screens),
+      // IndexedStack is perfect for your demo because it won't reset
+      // your scroll position when you switch between Handbook and Alerts.
+      body: IndexedStack(
+        index: _currentIndex,
+        children: _screens,
+      ),
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _currentIndex,
         onTap: (index) {
@@ -40,7 +51,12 @@ class _StudentMainWrapperState extends State<StudentMainWrapper> {
         type: BottomNavigationBarType.fixed,
         selectedItemColor: _darkBrown,
         unselectedItemColor: Colors.grey,
+        selectedLabelStyle:
+            const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+        unselectedLabelStyle: const TextStyle(fontSize: 11),
         showUnselectedLabels: true,
+        backgroundColor: Colors.white,
+        elevation: 10,
         items: const [
           BottomNavigationBarItem(
             icon: Icon(Icons.home_outlined),

@@ -24,57 +24,61 @@ class StudentAlerts extends StatelessWidget {
                 style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 25),
-
               Expanded(
-                child: StreamBuilder<QuerySnapshot>(
-                  // 1. GET VIOLATIONS COMMITTED BY THE STUDENT
+                // 1. GET THE STUDENT ID FIRST (To match the new report format safely)
+                child: StreamBuilder<DocumentSnapshot>(
                   stream: FirebaseFirestore.instance
-                      .collection('violations')
-                      .where('studentUid', isEqualTo: user?.uid)
+                      .collection('users')
+                      .doc(user?.uid)
                       .snapshots(),
-                  builder: (context, offenderSnapshot) {
-                    if (offenderSnapshot.connectionState ==
-                        ConnectionState.waiting) {
+                  builder: (context, userSnap) {
+                    if (userSnap.connectionState == ConnectionState.waiting) {
                       return const Center(child: CircularProgressIndicator());
                     }
 
+                    String myStudentID = "";
+                    if (userSnap.hasData && userSnap.data!.exists) {
+                      var userData =
+                          userSnap.data!.data() as Map<String, dynamic>;
+                      myStudentID = userData['studentID'] ?? "";
+                    }
+
+                    // 2. FETCH ALL VIOLATIONS & FILTER CLIENT-SIDE
+                    // This guarantees you will NEVER get a Firebase "Missing Index" crash during the demo!
                     return StreamBuilder<QuerySnapshot>(
-                      // 2. GET INCIDENTS REPORTED BY THE STUDENT
                       stream: FirebaseFirestore.instance
                           .collection('violations')
-                          .where('reporterUid', isEqualTo: user?.uid)
+                          .orderBy('timestamp', descending: true)
                           .snapshots(),
-                      builder: (context, reporterSnapshot) {
-                        if (reporterSnapshot.connectionState ==
+                      builder: (context, snapshot) {
+                        if (snapshot.connectionState ==
                             ConnectionState.waiting) {
                           return const Center(
-                            child: CircularProgressIndicator(),
+                              child: CircularProgressIndicator());
+                        }
+
+                        if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+                          return const Center(
+                            child: Text(
+                              "No notifications yet.",
+                              style: TextStyle(color: Colors.grey),
+                            ),
                           );
                         }
 
-                        // --- MERGE AND SORT THE LISTS ---
-                        var offenderDocs = offenderSnapshot.hasData
-                            ? offenderSnapshot.data!.docs
-                            : [];
-                        var reporterDocs = reporterSnapshot.hasData
-                            ? reporterSnapshot.data!.docs
-                            : [];
+                        // --- MERGE & FILTER LOGIC ---
+                        var allAlerts = snapshot.data!.docs.where((doc) {
+                          var data = doc.data() as Map<String, dynamic>;
 
-                        // Combine both lists into one timeline
-                        List<DocumentSnapshot> allAlerts = [
-                          ...offenderDocs,
-                          ...reporterDocs,
-                        ];
+                          // Checks both old UID and new Student ID formats so old data doesn't break
+                          bool isReporter = data['reporterUid'] == user?.uid ||
+                              data['reporterID'] == myStudentID;
 
-                        // Sort them by timestamp (newest first)
-                        allAlerts.sort((a, b) {
-                          var dataA = a.data() as Map<String, dynamic>;
-                          var dataB = b.data() as Map<String, dynamic>;
-                          Timestamp? tA = dataA['timestamp'];
-                          Timestamp? tB = dataB['timestamp'];
-                          if (tA == null || tB == null) return 0;
-                          return tB.compareTo(tA); // Descending order
-                        });
+                          bool isOffender = data['studentUid'] == user?.uid ||
+                              data['involvedStudentID'] == myStudentID;
+
+                          return isReporter || isOffender;
+                        }).toList();
 
                         if (allAlerts.isEmpty) {
                           return const Center(
@@ -91,8 +95,9 @@ class StudentAlerts extends StatelessWidget {
                             var doc = allAlerts[index];
                             var data = doc.data() as Map<String, dynamic>;
 
-                            // Check if this document is an OFFENSE or a REPORT
-                            bool isOffense = data['studentUid'] == user?.uid;
+                            // Check if they are the offender
+                            bool isOffense = data['studentUid'] == user?.uid ||
+                                data['involvedStudentID'] == myStudentID;
 
                             return _buildDynamicAlertCard(data, isOffense);
                           },

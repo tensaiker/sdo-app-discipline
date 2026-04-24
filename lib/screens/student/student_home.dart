@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
 import 'package:http/http.dart' as http;
+import '../../services/api_service.dart'; // Ensure this points to your ApiService
 
 class StudentHome extends StatefulWidget {
   const StudentHome({super.key});
@@ -18,19 +19,19 @@ class _StudentHomeState extends State<StudentHome> {
   final Color _darkBrown = const Color(0xFF513C2C);
   final Color _bgColor = const Color(0xFFF9F7F2);
 
-  // ✅ NGROK LINK (Same as Admin App)
-  final String _apiBaseUrl =
-      "https://railway-hurray-uncurled.ngrok-free.dev/api";
-
+  // Lists to hold data from MySQL
   List<dynamic> _allViolations = [];
   List<dynamic> _allIncidents = [];
+  List<dynamic> _allNotifications = [];
+
   Timer? _refreshTimer;
+  bool _isLoading = true;
 
   @override
   void initState() {
     super.initState();
     _fetchMySqlData();
-    // Auto-refresh data every 5 seconds to keep the app perfectly in sync
+    // Auto-refresh every 5 seconds to keep the dashboard "Live" for your demo
     _refreshTimer =
         Timer.periodic(const Duration(seconds: 5), (_) => _fetchMySqlData());
   }
@@ -41,30 +42,42 @@ class _StudentHomeState extends State<StudentHome> {
     super.dispose();
   }
 
-  // ✅ FETCH DATA DIRECTLY FROM MYSQL
+  // ✅ FETCH DATA DIRECTLY FROM MYSQL VIA YOUR API SERVICE
   Future<void> _fetchMySqlData() async {
     try {
-      final vRes = await http.get(
-        Uri.parse(
-            "$_apiBaseUrl/violations?v=${DateTime.now().millisecondsSinceEpoch}"),
-        headers: {"ngrok-skip-browser-warning": "true"},
-      );
-      final iRes = await http.get(
-        Uri.parse(
-            "$_apiBaseUrl/incidents?v=${DateTime.now().millisecondsSinceEpoch}"),
-        headers: {"ngrok-skip-browser-warning": "true"},
-      );
+      // 1. Get the Student ID from Firestore first
+      DocumentSnapshot userDoc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user?.uid)
+          .get();
 
-      if (vRes.statusCode == 200 && iRes.statusCode == 200) {
-        if (mounted) {
-          setState(() {
-            _allViolations = jsonDecode(vRes.body)['violations'] ?? [];
-            _allIncidents = jsonDecode(iRes.body)['incidents'] ?? [];
-          });
-        }
+      if (!userDoc.exists) return;
+      String studentID = userDoc['studentID'] ?? "";
+
+      // 2. Fetch everything from the backend safely
+      final api = ApiService();
+
+      // ✅ Use Future.wait to fetch all at once, catching individual errors
+      final results = await Future.wait([
+        api.fetchViolations().catchError((_) => []),
+        api.fetchIncidents().catchError((_) => []),
+        api.fetchNotifications(studentID).catchError((_) => []),
+      ]);
+
+      if (mounted) {
+        setState(() {
+          _allViolations = results[0];
+          _allIncidents = results[1];
+          _allNotifications = results[2];
+        });
       }
     } catch (e) {
-      print("Error fetching MySQL Data: $e");
+      debugPrint("Dashboard Sync Error: $e");
+    } finally {
+      // ✅ CRITICAL: This ensures the loading spinner goes away even if the server is down
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -73,13 +86,12 @@ class _StudentHomeState extends State<StudentHome> {
     return Scaffold(
       backgroundColor: _bgColor,
       body: StreamBuilder<DocumentSnapshot>(
-        // 1. GET PROFILE INFO (We keep this on Firebase to get the logged-in user's PDM-ID)
         stream: FirebaseFirestore.instance
             .collection('users')
             .doc(user?.uid)
             .snapshots(),
         builder: (context, userSnapshot) {
-          if (!userSnapshot.hasData) {
+          if (!userSnapshot.hasData || _isLoading) {
             return const Center(child: CircularProgressIndicator());
           }
 
@@ -89,122 +101,102 @@ class _StudentHomeState extends State<StudentHome> {
           String studentID = userData['studentID'] ?? "No ID";
           String course = userData['course'] ?? "No Course";
 
-          // 2. FILTER MYSQL DATA FOR THIS SPECIFIC STUDENT
+          // --- FILTERING LOGIC (Safely checks for nulls from MySQL) ---
+
+          // 1. Violations where I am the "Offender"
           var myActiveViolations = _allViolations.where((v) {
-            bool matchesId =
-                (v['school_id'] == studentID || v['student_id'] == studentID);
-            bool hasViolation = v['violation_type'] !=
-                null; // If null, it means 'Cleared' in MySQL
-            return matchesId && hasViolation;
+            String sId = (v['student_id'] ?? '').toString().trim();
+            String stat = (v['status'] ?? '').toString().toLowerCase();
+            return sId == studentID.trim() && stat != 'cleared';
           }).toList();
 
+          // 2. Incidents that I (the current user) reported
           var myReports = _allIncidents.where((i) {
-            return i['user_id'] == studentID;
+            String uId = (i['user_id'] ?? '').toString().trim();
+            return uId == studentID.trim();
           }).toList();
 
-          // 3. CALCULATE STATS
+          // 3. STAT CALCULATIONS
           int activeViolationsCount = myActiveViolations.length;
           int totalIReported = myReports.length;
-          int pendingMyReports = myReports
-              .where((d) => d['status'].toString().toLowerCase() == 'pending')
-              .length;
-          int myResolvedReports = myReports
-              .where((d) =>
-                  d['status'].toString().toLowerCase() == 'resolved' ||
-                  d['status'].toString().toLowerCase() == 'approved')
-              .length;
-          int myAlertsCount = myReports.length;
+
+          int pendingMyReports = myReports.where((d) {
+            return (d['status'] ?? '').toString().toLowerCase() == 'pending';
+          }).length;
+
+          int myResolvedReports = myReports.where((d) {
+            String stat = (d['status'] ?? '').toString().toLowerCase();
+            return stat == 'resolved' || stat == 'approved';
+          }).length;
+
+          // Alerts now count unread notifications specifically for this student
+          int myAlertsCount = _allNotifications.where((n) {
+            return n['is_read'] == 0 || n['is_read'] == '0';
+          }).length;
 
           return SingleChildScrollView(
-            padding: const EdgeInsets.only(
-              top: 60,
-              left: 25,
-              right: 25,
-              bottom: 30,
-            ),
+            padding:
+                const EdgeInsets.only(top: 60, left: 25, right: 25, bottom: 30),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // --- HEADER (FIXED OVERFLOW) ---
+                // --- HEADER ---
                 Row(
                   children: [
                     Container(
                       width: 60,
                       height: 60,
                       decoration: BoxDecoration(
-                        color: _darkBrown,
-                        borderRadius: BorderRadius.circular(15),
-                      ),
-                      child: const Icon(
-                        Icons.person,
-                        color: Color(0xFFFFC107),
-                        size: 35,
-                      ),
+                          color: _darkBrown,
+                          borderRadius: BorderRadius.circular(15)),
+                      child: const Icon(Icons.person,
+                          color: Color(0xFFFFC107), size: 35),
                     ),
                     const SizedBox(width: 15),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            name,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          Text(
-                            studentID,
-                            style: const TextStyle(
-                              color: Colors.grey,
-                              fontSize: 12,
-                            ),
-                          ),
-                          Text(
-                            course,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.grey,
-                              fontSize: 12,
-                            ),
-                          ),
+                          Text(name,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 18, fontWeight: FontWeight.bold)),
+                          Text(studentID,
+                              style: const TextStyle(
+                                  color: Colors.grey, fontSize: 12)),
+                          Text(course,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: Colors.grey, fontSize: 12)),
                         ],
                       ),
                     ),
                     IconButton(
-                      icon: const Icon(
-                        Icons.logout_rounded,
-                        color: Colors.grey,
-                      ),
+                      icon:
+                          const Icon(Icons.logout_rounded, color: Colors.grey),
                       onPressed: () => FirebaseAuth.instance.signOut().then(
                             (_) => Navigator.pushReplacementNamed(
-                              context,
-                              '/login',
-                            ),
+                                context, '/login'),
                           ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 30),
 
-                Text(
-                  "Welcome, ${name.split(' ')[0].toLowerCase()}",
-                  style: const TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.bold,
-                    height: 1.1,
-                  ),
-                ),
-                const Text(
-                  "Here's an overview of your discipline record",
-                  style: TextStyle(color: Colors.grey),
-                ),
+                Text("Welcome, ${name.split(' ')[0].toLowerCase()}",
+                    style: const TextStyle(
+                        fontSize: 28,
+                        fontWeight: FontWeight.bold,
+                        height: 1.1)),
+                const Text("Here's an overview of your discipline record",
+                    style: TextStyle(color: Colors.grey)),
                 const SizedBox(height: 25),
 
+                // Clean Record / Warning Card
                 _buildActiveViolationCard(activeViolationsCount),
                 const SizedBox(height: 25),
 
+                // --- STATS GRID ---
                 GridView.count(
                   crossAxisCount: 2,
                   shrinkWrap: true,
@@ -213,47 +205,29 @@ class _StudentHomeState extends State<StudentHome> {
                   mainAxisSpacing: 15,
                   childAspectRatio: 1.4,
                   children: [
+                    _statCard("Total Reports Sent", totalIReported.toString(),
+                        Colors.indigo),
+                    _statCard("Pending Approval", pendingMyReports.toString(),
+                        Colors.pink),
+                    _statCard("Resolved Offenses", myResolvedReports.toString(),
+                        Colors.green),
                     _statCard(
-                      "Total Reports Sent",
-                      totalIReported.toString(),
-                      Colors.indigo,
-                    ),
-                    _statCard(
-                      "Pending Approval",
-                      pendingMyReports.toString(),
-                      Colors.pink,
-                    ),
-                    _statCard(
-                      "Resolved Offenses",
-                      myResolvedReports.toString(),
-                      Colors.green,
-                    ),
-                    _statCard(
-                      "Alerts",
-                      myAlertsCount.toString(),
-                      Colors.red,
-                    ),
+                        "Unread Alerts", myAlertsCount.toString(), Colors.red),
                   ],
                 ),
 
                 const SizedBox(height: 35),
-                const Text(
-                  "Recent Records",
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
+                const Text("My Violation History",
+                    style:
+                        TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 15),
 
                 if (myActiveViolations.isEmpty)
                   const Center(
                     child: Padding(
                       padding: EdgeInsets.symmetric(vertical: 40),
-                      child: Text(
-                        "No violation records found on your ID.",
-                        style: TextStyle(color: Colors.grey),
-                      ),
+                      child: Text("No violation records found on your ID.",
+                          style: TextStyle(color: Colors.grey)),
                     ),
                   )
                 else
@@ -281,47 +255,39 @@ class _StudentHomeState extends State<StudentHome> {
         color: isClear ? const Color(0xFFEFFFF4) : const Color(0xFFFFF1F1),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: isClear ? Colors.green.shade200 : Colors.red.shade200,
-          width: 2,
-        ),
+            color: isClear ? Colors.green.shade200 : Colors.red.shade200,
+            width: 2),
       ),
       child: Column(
         children: [
           Icon(
-            isClear ? Icons.check_circle_outline : Icons.warning_amber_rounded,
-            color: isClear ? Colors.green : Colors.red,
-            size: 40,
-          ),
+              isClear
+                  ? Icons.check_circle_outline
+                  : Icons.warning_amber_rounded,
+              color: isClear ? Colors.green : Colors.red,
+              size: 40),
           const SizedBox(height: 10),
-          Text(
-            isClear ? "Clean Record" : "Active Violation",
-            style: TextStyle(
-              color: isClear ? Colors.green.shade900 : Colors.red.shade900,
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
+          Text(isClear ? "Clean Record" : "Active Violation",
+              style: TextStyle(
+                  color: isClear ? Colors.green.shade900 : Colors.red.shade900,
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold)),
           if (!isClear)
-            Text(
-              "You have $count recorded offenses",
-              style: const TextStyle(
-                color: Colors.redAccent,
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            Text("You have $count recorded offenses",
+                style: const TextStyle(
+                    color: Colors.redAccent,
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold)),
         ],
       ),
     );
   }
 
-  // ✅ REFACTORED to parse MySQL Data Map instead of Firebase DocumentSnapshot
   Widget _buildViolationItem(Map<String, dynamic> data) {
     String type = data['violation_type'] ?? "Violation";
     String desc = data['description'] ?? "No details provided.";
-
-    // Parse MySQL Date format safely
     String formattedDate = "N/A";
+
     if (data['date_recorded'] != null) {
       DateTime? parsed = DateTime.tryParse(data['date_recorded'].toString());
       if (parsed != null) {
@@ -332,25 +298,21 @@ class _StudentHomeState extends State<StudentHome> {
     return Container(
       margin: const EdgeInsets.only(bottom: 15),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(15),
-        boxShadow: [
-          BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10),
-        ],
-      ),
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(15),
+          boxShadow: [
+            BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10)
+          ]),
       child: IntrinsicHeight(
         child: Row(
           children: [
             Container(
-              width: 6,
-              decoration: const BoxDecoration(
-                color: Colors.red,
-                borderRadius: BorderRadius.only(
-                  topLeft: Radius.circular(15),
-                  bottomLeft: Radius.circular(15),
-                ),
-              ),
-            ),
+                width: 6,
+                decoration: const BoxDecoration(
+                    color: Colors.red,
+                    borderRadius: BorderRadius.only(
+                        topLeft: Radius.circular(15),
+                        bottomLeft: Radius.circular(15)))),
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.all(18),
@@ -360,30 +322,18 @@ class _StudentHomeState extends State<StudentHome> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          type,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15,
-                          ),
-                        ),
-                        Text(
-                          formattedDate,
-                          style: const TextStyle(
-                            color: Colors.grey,
-                            fontSize: 10,
-                          ),
-                        ),
+                        Text(type,
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 15)),
+                        Text(formattedDate,
+                            style: const TextStyle(
+                                color: Colors.grey, fontSize: 10)),
                       ],
                     ),
                     const SizedBox(height: 5),
-                    Text(
-                      desc,
-                      style: TextStyle(
-                        color: Colors.grey.shade600,
-                        fontSize: 12,
-                      ),
-                    ),
+                    Text(desc,
+                        style: TextStyle(
+                            color: Colors.grey.shade600, fontSize: 12)),
                   ],
                 ),
               ),
@@ -398,35 +348,25 @@ class _StudentHomeState extends State<StudentHome> {
     return Container(
       padding: const EdgeInsets.all(15),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(15),
-      ),
+          color: Colors.white, borderRadius: BorderRadius.circular(15)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(
-            label,
-            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold),
-          ),
+          Text(label,
+              style:
+                  const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                val,
-                style: const TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
+              Text(val,
+                  style: const TextStyle(
+                      fontSize: 24, fontWeight: FontWeight.bold)),
               Container(
-                width: 35,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: color,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
+                  width: 35,
+                  height: 4,
+                  decoration: BoxDecoration(
+                      color: color, borderRadius: BorderRadius.circular(10))),
             ],
           ),
         ],

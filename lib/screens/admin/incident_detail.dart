@@ -24,8 +24,7 @@ class _AdminIncidentDetailScreenState extends State<AdminIncidentDetailScreen> {
     try {
       // 1. UPDATE FIREBASE
       await FirebaseFirestore.instance
-          .collection(
-              'violations') // Note: Make sure your reports are actually saved in 'violations' and not 'incidents'
+          .collection('violations')
           .doc(widget.docId)
           .update({
         'status': newStatus,
@@ -42,15 +41,14 @@ class _AdminIncidentDetailScreenState extends State<AdminIncidentDetailScreen> {
       }
 
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text("Report $newStatus successfully")));
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Report $newStatus successfully")));
 
       if (newStatus == 'resolved' || newStatus == 'declined') {
         Navigator.pop(context);
       }
     } catch (e) {
-      print("Error updating status: $e");
+      debugPrint("Error updating status: $e");
     }
   }
 
@@ -91,6 +89,9 @@ class _AdminIncidentDetailScreenState extends State<AdminIncidentDetailScreen> {
             ).format(data['timestamp'].toDate());
           }
 
+          // Fetch the evidence URL if it exists
+          String evidenceUrl = data['evidenceUrl'] ?? "";
+
           return SingleChildScrollView(
             padding: const EdgeInsets.all(25),
             child: Container(
@@ -130,6 +131,36 @@ class _AdminIncidentDetailScreenState extends State<AdminIncidentDetailScreen> {
                   _infoRow("DATE & TIME:", dateStr),
 
                   const SizedBox(height: 25),
+
+                  // ✅ NEW: Display the Evidence Image so panelists can see it!
+                  if (evidenceUrl.isNotEmpty) ...[
+                    const Text(
+                      "EVIDENCE PHOTO:",
+                      style: TextStyle(
+                        color: Colors.grey,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.network(
+                        evidenceUrl,
+                        height: 200,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) => Container(
+                          height: 150,
+                          color: Colors.grey[200],
+                          child: const Icon(Icons.broken_image,
+                              color: Colors.grey),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 25),
+                  ],
+
                   const Text(
                     "DESCRIPTION:",
                     style: TextStyle(
@@ -153,7 +184,6 @@ class _AdminIncidentDetailScreenState extends State<AdminIncidentDetailScreen> {
                   ),
 
                   // --- ACTION BUTTONS LOGIC ---
-                  // ✅ FIX: Passed 'data' to _updateStatus so the API knows which report to update
                   if (status == 'pending')
                     Row(
                       children: [

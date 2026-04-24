@@ -265,7 +265,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
     );
   }
 
-  // ✅ FIXED: Maps over MySQL List<dynamic> instead of Firebase QueryDocumentSnapshot
+  // ✅ FIXED: Maps over MySQL List<dynamic> and uses 'violation_category' instead of 'type'
   Widget _buildPieChart(List<dynamic> docs, int total) {
     Map<String, double> dataMap = {
       'Vandalism': 0,
@@ -278,7 +278,8 @@ class _AdminDashboardState extends State<AdminDashboard> {
     for (var doc in docs) {
       String status = (doc['status'] ?? '').toString().toLowerCase();
       if (['approved', 'resolved', 'cleared'].contains(status)) {
-        String type = doc['type'] ?? 'Other';
+        // Corrected key to match MySQL schema
+        String type = doc['violation_category'] ?? 'Other';
         if (dataMap.containsKey(type)) {
           dataMap[type] = dataMap[type]! + 1;
         } else {
@@ -445,6 +446,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
                     borderRadius: BorderRadius.circular(15),
                   ),
                 ),
+                // Using auth instance assuming admin login creates one, or handle redirect
                 onPressed: () => FirebaseAuth.instance.signOut().then(
                       (_) => Navigator.pushReplacementNamed(context, '/login'),
                     ),
